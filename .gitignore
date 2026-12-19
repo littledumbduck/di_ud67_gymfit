@@ -37,3 +37,10 @@ build/
 
 ### Mac OS ###
 .DS_Store
+
+### Firma digital (nunca subir) ###
+*.jks
+*.keystore
+*.p12
+*.pfx
+passwords.txt
