@@ -55,7 +55,131 @@ Los tres problemas catastróficos explican las quejas de recepción. Por el 4 y 
 
 # Tarea 8 · Distribución de GymFit Manager
 
-## Paquete Linux (DEB) con checkinstall
+**Desarrollo de Interfaces · Distribución de aplicaciones**
+**Alumno:** Alberto Larios Espina
+
+GymFit Manager se instalará en los ordenadores de recepción de la cadena GymFit. Esta parte documenta cómo se ha empaquetado, firmado e instalado la aplicación rediseñada.
+
+## Descargas
+
+| Fichero | Descripción | Descarga |
+|---|---|---|
+| `GymFitManager-Setup-1.0.exe` | Instalador de Windows con asistente | [Descargar](https://github.com/littledumbduck/di_ud67_gymfit/releases/download/v1.0/GymFitManager-Setup-1.0.exe) |
+| `gymfit-manager.jar` | JAR ejecutable **firmado** | [Descargar](https://github.com/littledumbduck/di_ud67_gymfit/releases/download/v1.0/gymfit-manager.jar) |
+| Release v1.0 | Página con todos los ficheros | [Ver release](https://github.com/littledumbduck/di_ud67_gymfit/releases/tag/v1.0) |
+
+**Requisito:** Java 21 instalado (por ejemplo, [Eclipse Temurin 21](https://adoptium.net/temurin/releases/?version=21)).
+
+**Sumas SHA-256** para comprobar la descarga:
+
+```
+ab3703ea09c8a51ad58e8cd502f09d55dfca2b0a9b51c9358930c92b3b524355  gymfit-manager.jar
+d0f3ea5a222903c92801c3c908664676fe1064018b73a5ed51f8195d5c026f6f  GymFitManager-Setup-1.0.exe
+```
+
+## 1. JAR ejecutable
+
+El proyecto se empaqueta con Maven y el plugin `maven-shade-plugin`, que genera un único JAR con las clases de la aplicación, los ficheros FXML y CSS y las librerías (JavaFX, ValidatorFX e Ikonli). La clase con el método `main` es `com.example.di_ud67_gymfit.Launcher`, que llama a `Application.launch`. Se usa `Launcher` y no `GymFitApplication` porque una clase que extiende `Application` no arranca desde un JAR sin módulos.
+
+Configuración relevante del `pom.xml`:
+
+- `ManifestResourceTransformer` con `mainClass` = `com.example.di_ud67_gymfit.Launcher`.
+- `ServicesResourceTransformer`, que fusiona los ficheros `META-INF/services`. Sin él Ikonli no encuentra sus iconos (error `Cannot resolve 'fas-user-plus'`).
+- Filtros que excluyen `module-info.class` y las firmas `*.SF`, `*.DSA` y `*.RSA` de las librerías, para que no choquen con la firma propia.
+
+Se construye con JDK 21 (el proyecto usa `release 21`):
+
+```powershell
+.\mvnw.cmd clean package
+```
+
+El resultado es `target/gymfit-manager.jar`, que se prueba con:
+
+```powershell
+java -jar target\gymfit-manager.jar
+```
+
+## 2. Firma digital con jarsigner
+
+**Keystore.** Es un fichero protegido con contraseña que guarda claves privadas y certificados. Aquí es `gymfit-keystore.jks` (formato PKCS12), guardado **fuera del repositorio**, igual que la contraseña.
+
+**Alias.** Es el nombre de una entrada dentro del keystore. La clave de la firma se llama `gymfit`, y `jarsigner` lo usa para saber con qué clave firmar.
+
+Creación del keystore y firma (la contraseña se teclea cuando la herramienta la pide):
+
+```powershell
+keytool -genkeypair -alias gymfit -keyalg RSA -keysize 2048 -validity 365 `
+  -keystore gymfit-keystore.jks -storetype PKCS12 `
+  -dname "CN=Alberto Larios, OU=DAM, O=GymFit, C=ES"
+
+jarsigner -keystore gymfit-keystore.jks -tsa http://timestamp.digicert.com `
+  target\gymfit-manager.jar gymfit
+```
+
+Verificación:
+
+```powershell
+jarsigner -verify target\gymfit-manager.jar
+```
+
+El resultado es `jar verified.` Jarsigner avisa de que el certificado es autofirmado: esa es la razón por la que Windows muestra «Editor desconocido» al instalar. Garantiza que el JAR no se ha modificado después de firmarlo, pero no identifica a una entidad de confianza.
+
+**Ficheros que añade la firma** (dentro de `META-INF/` del JAR):
+
+| Fichero | Qué es |
+|---|---|
+| `GYMFIT.SF` | *Signature File*. Contiene el resumen (hash) de cada entrada del `MANIFEST.MF`. Es lo que se firma. |
+| `GYMFIT.RSA` | Bloque de firma. Contiene la firma digital del `.SF` y el certificado con la clave pública. La extensión depende del algoritmo de la clave: `.DSA` para una clave DSA, `.RSA` para RSA (nuestro caso) y `.EC` para curva elíptica. |
+
+Si se modifica cualquier fichero del JAR después de firmarlo, su resumen deja de coincidir y la verificación falla.
+
+## 3. Ejecutable EXE con Launch4j
+
+Se usó Launch4j 3.50 para envolver el JAR en `GymFitManager.exe`. La configuración queda guardada en [`distribucion/launch4j.xml`](distribucion/launch4j.xml).
+
+| Pestaña | Campo | Valor |
+|---|---|---|
+| Basic | Output file | `dist\GymFitManager.exe` |
+| Basic | Jar | `dist\gymfit-manager.jar` (el JAR firmado) |
+| Basic | Icon | [`distribucion/gymfit.ico`](distribucion/gymfit.ico) |
+| Header | Header type | **GUI** (sin ventana de consola) |
+| JRE | Min JRE version | **21** |
+| JRE | JDK preference | Preferir JRE |
+| Version info | Producto / versión | GymFit Manager · 1.0 |
+
+El `.exe` busca Java 21 en `JAVA_HOME` y en el registro de Windows. Si no lo encuentra, muestra el mensaje «This application requires a Java Runtime Environment 21». Se comprobó en el equipo de pruebas antes de instalar Java 21.
+
+## 4. Asistente de instalación con Inno Setup
+
+El instalador se genera con Inno Setup 6 a partir del script [`distribucion/gymfit.iss`](distribucion/gymfit.iss). La licencia que muestra está en [`distribucion/LICENSE.txt`](distribucion/LICENSE.txt).
+
+| Aspecto | Valor |
+|---|---|
+| Aplicación | GymFit Manager, versión 1.0, editor Alberto Larios |
+| Ruta por defecto | `C:\Program Files\GymFit Manager` (el usuario puede cambiarla) |
+| Ficheros instalados | `GymFitManager.exe`, `gymfit-manager.jar` y `LICENSE.txt` |
+| Asistente | En español, con licencia, carpeta de destino, carpeta del Menú Inicio, resumen, progreso y fin |
+| Accesos | Menú Inicio, desinstalador y, opcionalmente, escritorio |
+| Permisos | Administrador (necesario para escribir en Program Files) |
+
+Compilación (el instalador queda en `dist\`):
+
+```powershell
+ISCC.exe distribucion\gymfit.iss
+```
+
+### Capturas del asistente
+
+| Paso | Captura |
+|---|---|
+| Aviso de SmartScreen (el instalador no tiene firma de confianza) | ![SmartScreen](capturas/smartscreen.png) |
+| Acuerdo de licencia | ![Licencia](capturas/asistente-licencia.png) |
+| Carpeta de destino (elegible) | ![Ruta](capturas/asistente-ruta.png) |
+| Carpeta del Menú Inicio | ![Menú Inicio](capturas/asistente-menu-inicio.png) |
+| Listo para instalar | ![Listo](capturas/asistente-listo.png) |
+| Instalación completada | ![Fin](capturas/asistente-fin.png) |
+
+## 5. Paquete Linux (DEB) con checkinstall
 
 > **Nota:** no tengo actualmente un equipo con Linux ni similar, por lo que tras consultar con una IA no puedo generar un .deb. Los pasos que describo han sido asistidos por IA, explicando cómo se debe hacer e intentando aprender cómo hacerlo. Aquí **describo el proceso** tal y como se haría en Ubuntu. Según supervisión de la IA, estos comandos son los correctos para realizar el ejecutable.
 
@@ -119,3 +243,51 @@ Los tres problemas catastróficos explican las quejas de recepción. Por el 4 y 
 | Purgar | `sudo apt-get purge gymfit-manager` | Quita el programa **y** sus ficheros de configuración. |
 
 Si `dpkg -i` se queja de dependencias que faltan, se resuelve con `sudo apt-get install -f`.
+
+## 6. Distribución y prueba
+
+### Publicación
+
+Los ficheros se publican en **GitHub Releases** (etiqueta `v1.0`), no dentro del código del repositorio. Se creó con la CLI de GitHub:
+
+```powershell
+gh release create v1.0 "dist\GymFitManager-Setup-1.0.exe" "dist\gymfit-manager.jar" `
+  --title "GymFit Manager 1.0" `
+  --notes "Primera versión distribuible de GymFit Manager. Requiere Java 21. El JAR está firmado con un certificado autofirmado."
+```
+
+| Release publicada | Ficheros adjuntos |
+|---|---|
+| ![Release](capturas/release-panel.png) | ![Ficheros](capturas/release-assets.png) |
+
+### Prueba de instalación
+
+La instalación se probó en **mi equipo de trabajo** (Windows 11), no en una máquina virtual. Aunque ese equipo ya tiene herramientas de desarrollo, se hizo una instalación completa partiendo de cero: se descargó el instalador desde el enlace de la Release y se ejecutó el asistente.
+
+1. Descarga del instalador desde la Release:
+
+   ![Descarga](capturas/descarga-guardar.png)
+
+2. Instalación con el asistente (capturas del apartado 4) y arranque al terminar con la casilla «Ejecutar GymFit Manager».
+
+3. La aplicación arranca y muestra la pantalla de alta de socio:
+
+   ![Aplicación instalada](capturas/app-instalada.png)
+
+4. Desinstalación desde **Configuración → Aplicaciones → Aplicaciones instaladas** (GymFit Manager versión 1.0, 24,5 MB, editor Alberto Larios), con el desinstalador creado por Inno Setup:
+
+   | Aplicaciones instaladas | Confirmación | Resultado |
+   |---|---|---|
+   | ![Aplicaciones](capturas/desinstalar-aplicaciones.png) | ![Confirmar](capturas/desinstalar-confirmar.png) | ![Fin](capturas/desinstalar-fin.png) |
+
+   Windows indica que GymFit Manager «se desinstaló satisfactoriamente de su sistema».
+
+## Uso de IA
+
+He usado IA (Claude, de Anthropic) como ayuda en esta tarea. En concreto, para:
+
+- Preparar una guía en PDF con los pasos de la tarea para que me ayude en el paso a paso. Adjunto el PDF ([`guia-distribucion.pdf`](guia-distribucion.pdf)) en la raíz del proyecto por si se quiere revisar. El PDF se generó al principio de la tarea, por lo que algunas cosas puede que no concuerden porque surgieron problemas mientras hacía la tarea y el PDF no se ha modificado.
+- Asistirme en escribir la configuración de Launch4j y el script de Inno Setup. He generado el icono `gymfit.ico` y el texto de `LICENSE.txt` con Claude ya que no tengo demasiados conocimientos sobre licencias y legalidad en ello.
+- Redactar la descripción del paquete DEB, la explicación de la firma y las tablas de este README, ya que no tengo Linux ni similar en ningún PC para poder probarlo. Por ello, no he podido comprobar si es funcional el paso a paso que he hecho.
+
+Las decisiones de qué hacer y en qué orden, la ejecución de los commits, la publicación de la Release y las pruebas de instalación con las capturas las hice yo. Todo paso que he hecho en esta tarea que me ha ayudado la IA ha estado bajo mi supervisión para poder entender cómo se hace y poder aprender, así poder hacerlo por mí mismo en el futuro.
